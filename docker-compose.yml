@@ -1,0 +1,94 @@
+# MatsyaLink — Local Development Stack
+# Run: docker-compose up -d
+
+# version: "3.9"
+
+services:
+  # ── PostgreSQL Database ─────────────────────────────────────────
+  postgres:
+    image: postgres:16-alpine
+    container_name: matsyalink_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER:     matsya
+      POSTGRES_PASSWORD: matsya_dev_pass
+      POSTGRES_DB:       matsyalink_db
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U matsya"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ── Redis Cache & Queue ─────────────────────────────────────────
+  redis:
+    image: redis:7-alpine
+    container_name: matsyalink_redis
+    restart: unless-stopped
+    command: redis-server --maxmemory 128mb --maxmemory-policy allkeys-lru
+    ports:
+      - "6379:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ── Flask API ───────────────────────────────────────────────────
+  api:
+    build: .
+    container_name: matsyalink_api
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DATABASE_URL:        postgresql://matsya:matsya_dev_pass@postgres:5432/matsyalink_db
+      REDIS_URL:           redis://redis:6379/0
+      CELERY_BROKER_URL:   redis://redis:6379/1
+      CELERY_RESULT_BACKEND: redis://redis:6379/2
+    ports:
+      - "5000:5000"
+    volumes:
+      - .:/app
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    command: python run.py
+
+  # ── Celery Worker ───────────────────────────────────────────────
+  worker:
+    build: .
+    container_name: matsyalink_worker
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DATABASE_URL:        postgresql://matsya:matsya_dev_pass@postgres:5432/matsyalink_db
+      REDIS_URL:           redis://redis:6379/0
+      CELERY_BROKER_URL:   redis://redis:6379/1
+      CELERY_RESULT_BACKEND: redis://redis:6379/2
+    depends_on:
+      - postgres
+      - redis
+    command: celery -A app.tasks.celery_app.celery worker --loglevel=info
+
+  # ── Celery Beat (Scheduler) ─────────────────────────────────────
+  beat:
+    build: .
+    container_name: matsyalink_beat
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DATABASE_URL:        postgresql://matsya:matsya_dev_pass@postgres:5432/matsyalink_db
+      REDIS_URL:           redis://redis:6379/0
+      CELERY_BROKER_URL:   redis://redis:6379/1
+    depends_on:
+      - postgres
+      - redis
+    command: celery -A app.tasks.celery_app.celery beat --loglevel=info
+
+volumes:
+  postgres_data:
